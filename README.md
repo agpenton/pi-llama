@@ -43,6 +43,19 @@ This extension supports the following environment variables:
 - LLAMA_BASE_URL (Default: `http://localhost:9931/v1`)
 - LLAMA_API_KEY (Default: `no-key`)
 
+## Thinking Levels
+
+For loaded models, the extension reads `chat_template` and
+`chat_template_caps` from llama.cpp's `/props` response. Templates that report
+`reasoning_effort_levels` expose the supported Pi thinking levels and send the
+selected effort through `chat_template_kwargs.reasoning_effort`; `medium` maps
+to `high` and `xhigh` maps to `max` only when the template does not advertise
+the corresponding Pi level. `preserve_thinking` is sent when the template
+advertises support for preserving reasoning.
+
+Templates that only use `enable_thinking` retain the existing binary off/medium
+behavior. Other templates are not marked as reasoning-capable.
+
 ## Usage
 
 ```bash
