@@ -3,6 +3,9 @@
 	"version": "0.1.0",
 	"description": "llama.cpp Pi extension",
 	"type": "module",
+	"scripts": {
+		"test": "node --test"
+	},
 	"license": "MIT",
 	"keywords": ["pi-package", "pi-extension", "llama.cpp", "huggingface"],
 	"repository": {

@@ -11,6 +11,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { Loader, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	applyTemplateThinkingSupport,
+	resolveTemplateThinking,
+	type MutableModelMetadata,
+} from "./thinking.ts";
 
 const PROVIDER_ID = "llama-cpp";
 const DEFAULT_BASE_URL = "http://localhost:9931/v1";
@@ -75,6 +80,13 @@ const PropsResponseSchema = Type.Object({
 		}),
 	),
 	chat_template: Type.Optional(Type.String()),
+	chat_template_caps: Type.Optional(
+		Type.Object({
+			supports_reasoning_effort: Type.Optional(Type.Boolean()),
+			supports_preserve_reasoning: Type.Optional(Type.Boolean()),
+			reasoning_effort_levels: Type.Optional(Type.Array(Type.String())),
+		}),
+	),
 	build_info: Type.Optional(Type.String()),
 });
 
@@ -109,35 +121,6 @@ const MODEL_LOAD_STAGE_LABELS: Record<ApiModelLoadStage, string> = {
 
 type LlamaModel = NonNullable<Parameters<ExtensionAPI["registerProvider"]>[1]["models"]>[number];
 type ExtensionCtx = Parameters<Parameters<ExtensionAPI["on"]>[1]>[1];
-
-// llama.cpp template thinking is boolean, so expose Pi's default off/medium toggle only.
-const TEMPLATE_THINKING_LEVEL_MAP = {
-	minimal: null,
-	low: null,
-	high: null,
-	xhigh: null,
-} satisfies NonNullable<LlamaModel["thinkingLevelMap"]>;
-
-// Minimal shape needed to update both registered models and Pi's active model snapshot.
-type MutableModelMetadata = {
-	reasoning: boolean;
-	thinkingLevelMap?: LlamaModel["thinkingLevelMap"];
-	compat?: LlamaModel["compat"];
-	contextWindow: number;
-	maxTokens: number;
-};
-
-// Mark a model as using llama.cpp's chat_template_kwargs.enable_thinking control.
-function applyTemplateThinkingSupport(model: MutableModelMetadata): void {
-	model.reasoning = true;
-	model.thinkingLevelMap = TEMPLATE_THINKING_LEVEL_MAP;
-	model.compat = {
-		...model.compat,
-		// Despite the Pi enum name, this sends llama.cpp's generic
-		// chat_template_kwargs.enable_thinking payload, not a Qwen-only option.
-		thinkingFormat: "qwen-chat-template",
-	};
-}
 
 // Pi invalidates a captured ctx when the session is replaced (e.g. new_session in
 // RPC mode). Any later ctx access then throws this error. Background work started
@@ -540,12 +523,13 @@ export default async function (pi: ExtensionAPI) {
 				selectedModel.contextWindow = model.contextWindow;
 				selectedModel.maxTokens = model.maxTokens;
 			}
-			if (data.chat_template?.includes("enable_thinking") === true) {
-				applyTemplateThinkingSupport(model);
+			const thinkingConfig = resolveTemplateThinking(data);
+			if (thinkingConfig) {
+				applyTemplateThinkingSupport(model, thinkingConfig);
 				if (selectedModel) {
-					applyTemplateThinkingSupport(selectedModel);
-					if (pi.getThinkingLevel() === "off") {
-						pi.setThinkingLevel("medium");
+					applyTemplateThinkingSupport(selectedModel, thinkingConfig);
+					if (pi.getThinkingLevel() === "off" && thinkingConfig.defaultThinkingLevel) {
+						pi.setThinkingLevel(thinkingConfig.defaultThinkingLevel);
 					}
 				}
 				updated = true;
