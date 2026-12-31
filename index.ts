@@ -153,27 +153,31 @@ export default async function (pi: ExtensionAPI) {
 	pi.registerCommand("llama-version", {
 		description: "Get build info of llama.cpp server",
 		handler: async (_args, ctx) => {
-			const response = await fetch(`${baseUrl.replace(/\/v1$/, "")}/props`);
-			if (!response.ok) {
-				ctx.ui.notify(`[llama-cpp] /props returned ${response.status}`, "error");
-				return;
-			}
+			try {
+				const response = await fetch(`${baseUrl.replace(/\/v1$/, "")}/props`);
+				if (!response.ok) {
+					ctx.ui.notify(`[llama-cpp] /props returned ${response.status}`, "error");
+					return;
+				}
 
-			const data: unknown = await response.json();
-			if (!validatePropsResponse.Check(data)) {
-				const errors = [...validatePropsResponse.Errors(data)]
-					.map((e) => `${"path" in e ? e.path : ""} ${e.message}`)
-					.join("; ");
-				ctx.ui.notify(`[llama-cpp] invalid /props response: ${errors}`, "error");
-				return;
-			}
+				const data: unknown = await response.json();
+				if (!validatePropsResponse.Check(data)) {
+					const errors = [...validatePropsResponse.Errors(data)]
+						.map((e) => `${"path" in e ? e.path : ""} ${e.message}`)
+						.join("; ");
+					ctx.ui.notify(`[llama-cpp] invalid /props response: ${errors}`, "error");
+					return;
+				}
 
-			const match = data.build_info?.match(/^b([a-zA-Z0-9]+)-([a-zA-Z0-9]+)$/);
+				const match = data.build_info?.match(/^b([a-zA-Z0-9]+)-([a-zA-Z0-9]+)$/);
 
-			if (match && match.length === 3) {
-				ctx.ui.notify(`Build number: ${match[1]}, Commit hash: ${match[2]}`, "info");
-			} else {
-				ctx.ui.notify(`Malformed build info: ${data.build_info}`, "warning");
+				if (match && match.length === 3) {
+					ctx.ui.notify(`Build number: ${match[1]}, Commit hash: ${match[2]}`, "info");
+				} else {
+					ctx.ui.notify(`Malformed build info: ${data.build_info}`, "warning");
+				}
+			} catch (error) {
+				ctx.ui.notify(`[llama-cpp] failed to fetch /props: ${(error as Error).message}`, "error");
 			}
 		},
 	});
@@ -288,7 +292,7 @@ export default async function (pi: ExtensionAPI) {
 	async function connectToLoadingProgress(
 		modelId: string,
 		ctx: ExtensionCtx,
-		loader: Loader,
+		getLoader: () => Loader | null,
 	): Promise<void> {
 		// Close any existing SSE connection
 		if (sseAbortController) {
@@ -296,15 +300,16 @@ export default async function (pi: ExtensionAPI) {
 			sseAbortController = null;
 		}
 
-		sseAbortController = new AbortController();
-		const signal = sseAbortController.signal;
+		const controller = new AbortController();
+		sseAbortController = controller;
+		const signal = controller.signal;
 
 		try {
 			const response = await fetch(`${baseUrl.replace(/\/v1$/, "")}/models/sse`, { signal });
 
 			if (!response.ok) {
 				if (response.status !== 404) {
-					ctx?.ui.notify(`[llama-cpp] loading progress ${response.status})`, "warning");
+					ctx?.ui.notify(`[llama-cpp] loading progress ${response.status}`, "warning");
 				}
 				return;
 			}
@@ -380,7 +385,7 @@ export default async function (pi: ExtensionAPI) {
 											`${displayName}:  failed (exit ${sseEvent.data.exit_code})`,
 										),
 								]);
-								sseAbortController?.abort();
+								controller.abort();
 								return;
 							}
 
@@ -389,7 +394,7 @@ export default async function (pi: ExtensionAPI) {
 									? MODEL_LOAD_STAGE_LABELS[progress.current] || progress.current
 									: "Loading";
 								const progressPercent = Math.round(progress.value * 100);
-								loader?.setMessage(`${displayName}: ${stageLabel} (${progressPercent}%)`);
+								getLoader()?.setMessage(`${displayName}: ${stageLabel} (${progressPercent}%)`);
 							}
 						}
 					} catch {
@@ -409,7 +414,9 @@ export default async function (pi: ExtensionAPI) {
 			}
 			notify(ctx, `[llama-cpp] SSE error: ${msg}`, "warning");
 		} finally {
-			sseAbortController = null;
+			if (sseAbortController === controller) {
+				sseAbortController = null;
+			}
 		}
 	}
 
@@ -458,7 +465,8 @@ export default async function (pi: ExtensionAPI) {
 			propsAbortController.abort();
 		}
 		propsAbortController = new AbortController();
-		const timer = setTimeout(() => propsAbortController.abort(), timeoutMs);
+		const controller = propsAbortController;
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
 		const shouldAutoload = autoload && !isLoaded;
 		const propsUrl = `${baseUrl.replace(/\/v1$/, "")}/props?model=${encodeURIComponent(modelId)}&autoload=${shouldAutoload}`;
 		const clearFooterStatusLater = () => {
@@ -490,10 +498,10 @@ export default async function (pi: ExtensionAPI) {
 					};
 				});
 				// Start SSE connection to monitor loading progress
-				void connectToLoadingProgress(modelId, ctx, loader);
+				void connectToLoadingProgress(modelId, ctx, () => loader);
 			}
 
-			const response = await fetch(propsUrl, { signal: propsAbortController.signal });
+			const response = await fetch(propsUrl, { signal: controller.signal });
 			if (!response.ok) {
 				// 500 during autoload is expected when the server cancels a load to start
 				// another model. Suppress the notification for that case.
@@ -569,7 +577,9 @@ export default async function (pi: ExtensionAPI) {
 		} finally {
 			clearTimeout(timer);
 			pendingMetadata.delete(modelId);
-			propsAbortController = null;
+			if (propsAbortController === controller) {
+				propsAbortController = null;
+			}
 			// Stop SSE connection when done
 			if (sseAbortController) {
 				sseAbortController.abort();
